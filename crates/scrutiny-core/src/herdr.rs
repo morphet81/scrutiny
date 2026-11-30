@@ -116,6 +116,47 @@ pub fn clear_herdr_stacks() {
     }
 }
 
+/// Focus `tab_id`, run `f`, then restore the previously focused tab (if any).
+///
+/// Herdr `pane.split` / `terminal.open` follow the **shown** tab; without this,
+/// navigating away mid-parley parks new agent panes on the wrong tab.
+pub fn with_herdr_tab_selected<T>(tab_id: &str, f: impl FnOnce() -> Result<T>) -> Result<T> {
+    if tab_id.is_empty() {
+        return f();
+    }
+    let prev = herdr_status()
+        .ok()
+        .and_then(|st| {
+            st.get("tab")
+                .and_then(|x| x.as_str())
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
+        });
+    if prev.as_deref() != Some(tab_id) {
+        herdr_do("tab.select", &[("id", tab_id.to_string())])
+            .with_context(|| format!("herdr-app do tab.select --id {tab_id}"))?;
+    }
+    let out = f();
+    if let Some(prev) = prev {
+        if prev != tab_id {
+            let _ = herdr_do("tab.select", &[("id", prev)]);
+        }
+    }
+    out
+}
+
+/// Confirm `pane_id` still lives under `tab_id` in `ls`.
+pub fn pane_belongs_to_tab(ls: &Value, tab_id: &str, pane_id: &str) -> bool {
+    let Some(terms) = terminals_for_tab(ls, tab_id) else {
+        return false;
+    };
+    terms.iter().any(|e| {
+        e.get("pane")
+            .and_then(|x| x.as_str())
+            .is_some_and(|p| p == pane_id)
+    })
+}
+
 /// Resolve the Herdr control CLI (`herdr-app` on PATH, else `Herdr.app` binary).
 pub fn herdr_cli() -> Result<PathBuf> {
     static CACHED: OnceLock<Option<PathBuf>> = OnceLock::new();
@@ -508,6 +549,24 @@ mod tests {
         assert_eq!(sibs, vec!["pagent".to_string(), "pshell".to_string()]);
         let agents = agent_pane_ids_in_ls(&ls);
         assert_eq!(agents, vec![("pagent".into(), "probe-reviewer".into())]);
+    }
+
+    #[test]
+    fn pane_belongs_to_tab_checks_terminals() {
+        let ls = json!({
+            "spaces": [{
+                "tabs": [{
+                    "id": "tb1",
+                    "terminals": [
+                        { "terminal": "t1", "pane": "p1" },
+                        { "terminal": "t2", "pane": "p2" }
+                    ]
+                }]
+            }]
+        });
+        assert!(pane_belongs_to_tab(&ls, "tb1", "p2"));
+        assert!(!pane_belongs_to_tab(&ls, "tb1", "p999"));
+        assert!(!pane_belongs_to_tab(&ls, "tb-other", "p1"));
     }
 
     #[test]

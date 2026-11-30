@@ -2022,30 +2022,39 @@ fn open_herdr_item_tab(
 /// Split / open an agent pane in Herdr; register ids for host cleanup.
 ///
 /// Layout: fill a vertical stack (≤4), then open a new column to the right.
+/// Always targets the **origin tab** captured at resolve time (not the tab the
+/// user happens to be viewing).
 fn launch_herdr_agent_pane(
     anchor: Option<&HerdrAnchor>,
     label: &str,
     script_path: &Path,
     cwd: &Path,
 ) -> Result<()> {
-    let tab_key = anchor
-        .map(|a| a.tab_id.as_str())
-        .filter(|s| !s.is_empty())
-        .unwrap_or("_default");
-    let origin = anchor.and_then(|a| a.pane_id.as_deref());
-    herdr_open_stacked_pane(tab_key, origin, label, script_path, cwd)
+    // Prefer the resolve-time origin tab so mid-run navigation cannot redirect panes.
+    let owned;
+    let a = match anchor {
+        Some(a) if !a.tab_id.is_empty() => a,
+        _ => {
+            owned = crate::herdr::capture_herdr_anchor().ok_or_else(|| {
+                anyhow::anyhow!(
+                    "Herdr agent pane needs an origin tab/pane anchor — \
+                     re-run from inside a Herdr pane (HC_TERMINAL_ID)"
+                )
+            })?;
+            &owned
+        }
+    };
+    herdr_open_stacked_pane(&a.tab_id, a.pane_id.as_deref(), label, script_path, cwd)
 }
 
-/// Select forge tab then open agent pane inside it (same vertical-stack policy).
+/// Open agent pane inside a forge item tab (same vertical-stack + tab-pin policy).
 fn launch_herdr_in_surface(
-    space_id: &str,
+    _space_id: &str,
     tab_id: &str,
     role: &str,
     script_path: &Path,
     cwd: &Path,
 ) -> Result<()> {
-    let _ = crate::herdr::herdr_do("tab.select", &[("id", tab_id.to_string())]);
-    let _ = space_id; // reserved if Herdr later needs space-scoped select
     let origin = crate::herdr::herdr_ls()
         .ok()
         .and_then(|ls| crate::herdr::first_pane_in_tab(&ls, tab_id));
@@ -2053,47 +2062,92 @@ fn launch_herdr_in_surface(
 }
 
 fn herdr_open_stacked_pane(
-    tab_key: &str,
+    tab_id: &str,
     origin_pane: Option<&str>,
     label: &str,
     script_path: &Path,
     cwd: &Path,
 ) -> Result<()> {
-    let argv = crate::herdr::herdr_bash_argv(script_path);
-    let split = crate::herdr::take_herdr_split(tab_key, origin_pane);
-    let v = if let Some(split) = split {
-        crate::herdr::herdr_do(
-            "pane.split",
-            &[
-                ("direction", split.direction().into()),
-                ("pane", split.relative().to_string()),
-                ("argv", argv),
-            ],
-        )
-        .with_context(|| {
-            format!(
-                "herdr-app do pane.split --direction {} --pane {}",
-                split.direction(),
-                split.relative()
+    crate::herdr::with_herdr_tab_selected(tab_id, || {
+        let origin = herdr_resolve_split_origin(tab_id, origin_pane);
+        let argv = crate::herdr::herdr_bash_argv(script_path);
+        let split = crate::herdr::take_herdr_split(tab_id, origin.as_deref());
+        let v = if let Some(split) = &split {
+            // Re-validate relative pane still belongs to origin tab; else use origin.
+            let relative = herdr_pane_in_tab_or(tab_id, split.relative(), origin.as_deref());
+            crate::herdr::herdr_do(
+                "pane.split",
+                &[
+                    ("direction", split.direction().into()),
+                    ("pane", relative),
+                    ("argv", argv),
+                ],
             )
-        })?
-    } else {
-        // No origin pane id yet — open relative to focus (`down` starts the stack).
-        crate::herdr::herdr_do(
-            "terminal.open",
-            &[
-                ("folder", cwd.display().to_string()),
-                ("place", "down".into()),
-                ("argv", argv),
-                ("name", label.to_string()),
-            ],
-        )
-        .context("herdr-app do terminal.open --place down")?
-    };
-    let (pane_id, terminal_id) = crate::herdr::parse_pane_ids(&v)?;
-    crate::herdr::record_herdr_split(tab_key, pane_id.clone());
-    register_owned_herdr_pane(pane_id, terminal_id, label);
-    Ok(())
+            .with_context(|| {
+                format!(
+                    "herdr-app do pane.split --direction {} (origin tab {tab_id})",
+                    split.direction()
+                )
+            })?
+        } else if let Some(pane) = origin {
+            crate::herdr::herdr_do(
+                "pane.split",
+                &[
+                    ("direction", "down".into()),
+                    ("pane", pane),
+                    ("argv", argv),
+                ],
+            )
+            .context("herdr-app do pane.split --direction down")?
+        } else {
+            // Last resort: tab is selected, so place=down stays on origin tab.
+            crate::herdr::herdr_do(
+                "terminal.open",
+                &[
+                    ("folder", cwd.display().to_string()),
+                    ("place", "down".into()),
+                    ("argv", argv),
+                    ("name", label.to_string()),
+                ],
+            )
+            .context("herdr-app do terminal.open --place down")?
+        };
+        let (pane_id, terminal_id) = crate::herdr::parse_pane_ids(&v)?;
+        crate::herdr::record_herdr_split(tab_id, pane_id.clone());
+        register_owned_herdr_pane(pane_id, terminal_id, label);
+        Ok(())
+    })
+}
+
+/// Prefer a pane that still exists in `tab_id` (stack target → origin → first).
+fn herdr_resolve_split_origin(tab_id: &str, origin_pane: Option<&str>) -> Option<String> {
+    let ls = crate::herdr::herdr_ls().ok();
+    if let Some(ref ls) = ls {
+        if let Some(p) = origin_pane {
+            if crate::herdr::pane_belongs_to_tab(ls, tab_id, p) {
+                return Some(p.to_string());
+            }
+        }
+        return crate::herdr::first_pane_in_tab(ls, tab_id);
+    }
+    origin_pane.map(|s| s.to_string())
+}
+
+fn herdr_pane_in_tab_or(tab_id: &str, candidate: &str, fallback: Option<&str>) -> String {
+    if let Ok(ls) = crate::herdr::herdr_ls() {
+        if crate::herdr::pane_belongs_to_tab(&ls, tab_id, candidate) {
+            return candidate.to_string();
+        }
+        if let Some(f) = fallback {
+            if crate::herdr::pane_belongs_to_tab(&ls, tab_id, f) {
+                return f.to_string();
+            }
+        }
+        if let Some(first) = crate::herdr::first_pane_in_tab(&ls, tab_id) {
+            return first;
+        }
+    }
+    fallback.unwrap_or(candidate).to_string()
 }
 
 /// Read the focused tab id after we just opened a tab (no second new-tab).
