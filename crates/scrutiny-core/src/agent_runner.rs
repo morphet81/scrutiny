@@ -963,7 +963,7 @@ pub(crate) fn nonheadless_invoke_line(
 ) -> Result<String> {
     let binary = binary.display();
     let prompt = prompt_path.display();
-    match client {
+    let invoke = match client {
         "claude" => {
             let perm_flag = if model_supports_auto(model) {
                 "--permission-mode auto"
@@ -971,18 +971,47 @@ pub(crate) fn nonheadless_invoke_line(
                 disclose_no_auto_once(model, false);
                 "--permission-mode default"
             };
-            Ok(format!(
-                "'{binary}' {perm_flag} --model '{model}' \"$(cat '{prompt}')\""
-            ))
+            format!("'{binary}' {perm_flag} --model '{model}' \"$(cat '{prompt}')\"")
         }
         "cursor" => {
             let cwd = cwd.display();
-            Ok(format!(
+            format!(
                 "'{binary}' --trust --force --model '{model}' --workspace '{cwd}' \"$(cat '{prompt}')\""
-            ))
+            )
         }
         other => bail!("non-headless mode supports claude and cursor only (got {other})"),
+    };
+    Ok(login_shell_invoke(&invoke))
+}
+
+/// Agent panes are opened with `bash <script>` from the terminal server's env.
+/// That is a non-login shell, so it misses PATH/auth env from the user's shell
+/// profile — Claude then reports "Not logged in" (Herdr, tmux, zellij daemons).
+/// Re-exec the agent through the user's login shell, argv passed verbatim.
+fn login_shell_invoke(invoke: &str) -> String {
+    let shell = default_login_shell();
+    format!("'{shell}' -lic 'exec \"$0\" \"$@\"' {invoke}")
+}
+
+/// `$SHELL` when it is a POSIX-family shell, else zsh/bash/sh on disk.
+fn default_login_shell() -> String {
+    let user = std::env::var("SHELL").unwrap_or_default();
+    if is_posix_shell(&user) && Path::new(&user).exists() {
+        return user;
     }
+    ["/bin/zsh", "/usr/bin/zsh", "/bin/bash", "/bin/sh"]
+        .into_iter()
+        .find(|p| Path::new(p).exists())
+        .unwrap_or("/bin/sh")
+        .to_string()
+}
+
+/// fish/csh/nushell use different `-c` argv semantics; fall back to a POSIX shell.
+fn is_posix_shell(path: &str) -> bool {
+    matches!(
+        Path::new(path).file_name().and_then(|s| s.to_str()),
+        Some("zsh" | "bash" | "sh" | "dash" | "ksh")
+    )
 }
 
 /// Headless Cursor flags after the binary (prompt is appended by the caller).
@@ -3025,6 +3054,30 @@ mod tests {
         assert!(!line.contains("--trust"), "{line}");
         assert!(!line.contains("--force"), "{line}");
         assert!(!line.contains("--workspace"), "{line}");
+    }
+
+    #[test]
+    fn nonheadless_invoke_runs_through_login_shell() {
+        let line = nonheadless_invoke_line(
+            "claude",
+            Path::new("/bin/claude"),
+            "sonnet",
+            Path::new("/tmp/ws"),
+            Path::new("/tmp/prompt.txt"),
+        )
+        .unwrap();
+        assert!(line.starts_with('\''), "{line}");
+        assert!(line.contains("-lic 'exec \"$0\" \"$@\"'"), "{line}");
+        // Agent argv follows the wrapper, still quoted.
+        assert!(line.contains("'/bin/claude'"), "{line}");
+    }
+
+    #[test]
+    fn non_posix_shells_fall_back() {
+        assert!(is_posix_shell("/bin/zsh"));
+        assert!(is_posix_shell("/usr/local/bin/bash"));
+        assert!(!is_posix_shell("/opt/homebrew/bin/fish"));
+        assert!(!is_posix_shell(""));
     }
 
     #[test]
