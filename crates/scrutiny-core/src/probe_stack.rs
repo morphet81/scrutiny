@@ -14,6 +14,7 @@ pub struct ProbeStackInput {
     pub spawn_mode: Option<String>,
     pub from_json: Option<String>,
     pub skip_agents: bool,
+    pub auto_post: bool,
     pub event: Option<String>,
     pub non_interactive: bool,
 }
@@ -118,6 +119,7 @@ pub fn run_probe_stack(input: ProbeStackInput) -> Result<Vec<PathBuf>> {
             spawn_mode: input.spawn_mode.clone(),
             from_json: reuse_answers.clone(),
             skip_agents: input.skip_agents,
+            auto_post: input.auto_post,
             event: input.event.clone(),
             non_interactive: input.non_interactive,
             from_report: None,

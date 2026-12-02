@@ -251,6 +251,7 @@ fn run_probe_arm(input: &BenchCmdInput, _arm: BenchArm, cwd: &Path, model: &str)
         from_json: Some(from_json),
         skip_agents: false,
         event: None,
+        auto_post: false,
         non_interactive: true,
         from_report: None,
         scan_path: None,

@@ -49,6 +49,7 @@ First run copies [`config/default.toml`](config/default.toml) → `~/.scrutiny/c
 scrutiny probe                    # open PR for current branch (gh pr view), else local diff
 scrutiny probe --pr 42
 scrutiny probe --client claude --spawn-mode isolated
+scrutiny probe --post             # auto-post every finding, no per-finding confirmation
 ```
 
 Without `--pr`, scrutiny runs `gh pr view` in the working directory to find the open PR for the current branch. When found, it diffs the PR base…head and writes artifacts under `.scrutiny/<pr>/`. With no open PR, it falls back to a local branch diff vs the detected base.
@@ -74,7 +75,9 @@ scrutiny probe stack --client claude -y
 - Optional stack number runs `gh stack checkout N` first (then restores your branch)
 - Plan knobs asked once on the first PR, reused for the rest
 - Reviews all open PRs first; triage runs one PR at a time after
-- Requires `gh stack` (same flags as single-PR probe: `--client`, `--spawn-mode`, `-y`/`--yes`, …)
+- Requires `gh stack` (same flags as single-PR probe: `--client`, `--spawn-mode`, `--post`, `-y`/`--yes`, …)
+
+**`--post`**: triage takes the suggested decision for every finding (first fix option, else Post) and submits the review — no per-finding prompts. Works with single PR and `probe stack` (posts to each PR). Missing PR link → skip with a message; pass `--pr` to target one.
 
 Global **`-y` / `--yes`**: every command that prompts takes the suggested/default answer (plan knobs, forge TDD confirm, stack push, triage, etc.).
 

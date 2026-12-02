@@ -39,6 +39,8 @@ pub struct ReviewCmdInput {
     pub from_json: Option<String>,
     pub skip_agents: bool,
     pub event: Option<String>,
+    /// Auto-post every finding with the suggested decision (first fix option, else Post).
+    pub auto_post: bool,
     /// Skip interactive prompts when possible (CI).
     pub non_interactive: bool,
     /// Resume: AI `review-report.json` path (skip eval/map/pack/scan/agents).
@@ -58,6 +60,7 @@ pub struct PendingTriage {
     pub model: String,
     pub event: Option<String>,
     pub non_interactive: bool,
+    pub auto_post: bool,
     pub pack_path: PathBuf,
     pub client_override: Option<String>,
 }
@@ -79,6 +82,7 @@ pub fn run_pending_triage(t: PendingTriage) -> Result<()> {
         &t.model,
         t.event,
         t.non_interactive,
+        t.auto_post,
         &t.pack_path,
         t.client_override,
     )
@@ -91,6 +95,7 @@ pub struct ReportResumeInput {
     pub pr: Option<String>,
     pub event: Option<String>,
     pub non_interactive: bool,
+    pub auto_post: bool,
     pub scan_path: Option<PathBuf>,
     pub client: Option<String>,
 }
@@ -122,6 +127,7 @@ pub fn run_review(input: ReviewCmdInput) -> Result<ReviewResult> {
             pr: input.pr,
             event: input.event,
             non_interactive: input.non_interactive,
+            auto_post: input.auto_post,
             scan_path: input.scan_path,
             client: input.client,
         })?;
@@ -341,6 +347,7 @@ pub fn run_review(input: ReviewCmdInput) -> Result<ReviewResult> {
                 model: plan.model.clone(),
                 event: input.event.clone(),
                 non_interactive: input.non_interactive,
+                auto_post: input.auto_post,
                 pack_path: pack_path.clone(),
                 client_override: None,
             };
@@ -358,6 +365,7 @@ pub fn run_review(input: ReviewCmdInput) -> Result<ReviewResult> {
             &plan.model,
             input.event.clone(),
             input.non_interactive,
+            input.auto_post,
             &pack_path,
             None,
         )?;
@@ -387,6 +395,7 @@ pub fn run_review(input: ReviewCmdInput) -> Result<ReviewResult> {
             model: plan.model.clone(),
             event: input.event.clone(),
             non_interactive: input.non_interactive,
+            auto_post: input.auto_post,
             pack_path: pack_path.clone(),
             client_override: None,
         };
@@ -405,6 +414,7 @@ pub fn run_review(input: ReviewCmdInput) -> Result<ReviewResult> {
         &plan.model,
         input.event.clone(),
         input.non_interactive,
+        input.auto_post,
         &pack_path,
         None,
     )?;
@@ -467,7 +477,7 @@ pub fn run_review_from_report(input: ReportResumeInput) -> Result<(PathBuf, Opti
     // Link PR early (correct head oid for snippets + post). Prompt if not found.
     if let Some(pr) = pr_arg.as_deref() {
         attach_pr_to_findings(&findings_path, &cwd, Some(pr))?;
-    } else if input.non_interactive {
+    } else if input.non_interactive || input.auto_post {
         attach_pr_to_findings(&findings_path, &cwd, None)?;
     } else {
         let fr = prompt_pr_if_missing(&findings_path, &cwd)?;
@@ -489,6 +499,7 @@ pub fn run_review_from_report(input: ReportResumeInput) -> Result<(PathBuf, Opti
         &model,
         input.event,
         input.non_interactive,
+        input.auto_post,
         &pack_placeholder,
         input.client.clone(),
     )?;
@@ -564,10 +575,11 @@ fn finish_triage_and_post(
     model: &str,
     event: Option<String>,
     non_interactive: bool,
+    auto_post: bool,
     pack_path: &Path,
     client_override: Option<String>,
 ) -> Result<()> {
-    if non_interactive {
+    if non_interactive && !auto_post {
         eprintln!(
             "scrutiny probe: non-interactive — skip triage/post (edit findings JSON manually)"
         );
@@ -581,7 +593,7 @@ fn finish_triage_and_post(
         client_override,
         pack_hint: &pack_hint,
     };
-    let (report, _) = run_findings_triage(findings_path, Some(cwd), Some(&mut ask), false)?;
+    let (report, _) = run_findings_triage(findings_path, Some(cwd), Some(&mut ask), auto_post)?;
     let selected = report
         .findings
         .iter()
@@ -594,9 +606,14 @@ fn finish_triage_and_post(
     run_findings_resolve(findings_path, cwd, false)?;
     run_findings_validate(findings_path)?;
 
-    let has_pr = {
-        let report = prompt_pr_if_missing(findings_path, cwd)?;
-        report.pr_number.is_some()
+    let has_pr = if auto_post {
+        attach_pr_to_findings(findings_path, cwd, None)?
+            .pr_number
+            .is_some()
+    } else {
+        prompt_pr_if_missing(findings_path, cwd)?
+            .pr_number
+            .is_some()
     };
     if !has_pr {
         eprintln!("scrutiny probe: no PR — skip post-comments. Open a PR or re-run with --pr.");
@@ -608,7 +625,7 @@ fn finish_triage_and_post(
         cwd: cwd.to_path_buf(),
         strict: false,
         event,
-        accept_suggested: false,
+        accept_suggested: auto_post,
     })?;
     eprintln!(
         "scrutiny probe: posted {} comments → {}",

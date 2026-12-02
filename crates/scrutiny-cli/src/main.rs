@@ -198,6 +198,9 @@ enum Commands {
         from_json: Option<String>,
         #[arg(long, default_value_t = false)]
         skip_agents: bool,
+        /// Auto-post every finding to the related PR; no per-finding confirmation
+        #[arg(long, default_value_t = false)]
+        post: bool,
         #[arg(long)]
         event: Option<String>,
         /// Resume from AI review-report.json (skip eval/map/pack/scan/agents)
@@ -735,6 +738,7 @@ fn run() -> Result<()> {
             spawn_mode,
             from_json,
             skip_agents,
+            post,
             event,
             from_report,
             scan,
@@ -751,6 +755,7 @@ fn run() -> Result<()> {
                     spawn_mode,
                     from_json,
                     skip_agents,
+                    auto_post: post,
                     event,
                     non_interactive: yes,
                 })?;
@@ -774,6 +779,7 @@ fn run() -> Result<()> {
                 spawn_mode,
                 from_json,
                 skip_agents,
+                auto_post: post,
                 event,
                 non_interactive: yes,
                 from_report,
@@ -1508,6 +1514,20 @@ mod tests {
                 assert_eq!(rest, vec!["stack"]);
             }
             other => panic!("expected Probe, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn probe_post_flag_parses_before_and_after_stack() {
+        for argv in [
+            vec!["scrutiny", "probe", "--post"],
+            vec!["scrutiny", "probe", "stack", "--post"],
+        ] {
+            let cli = Cli::try_parse_from(&argv).expect("parse");
+            match cli.cmd {
+                Commands::Probe { post, .. } => assert!(post, "{argv:?}"),
+                other => panic!("expected Probe, got {other:?}"),
+            }
         }
     }
 }

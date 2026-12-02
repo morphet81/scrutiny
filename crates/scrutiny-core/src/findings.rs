@@ -944,7 +944,7 @@ pub fn run_findings_triage(
             print_finding_block(f, cwd, &head_oid, &snapshot, color);
 
             let pick = if accept_suggested {
-                eprintln!("  --yes — suggested decision");
+                eprintln!("  auto-accept — suggested decision");
                 if f.fix_options.is_empty() {
                     TriagePick::Post
                 } else {
@@ -1959,7 +1959,7 @@ pub fn run_post_comments(input: PostCommentsInput) -> Result<(PostResult, PathBu
             use std::io::{self, IsTerminal, Write};
             if input.accept_suggested {
                 eprintln!(
-                    "scrutiny post-comments: --yes — add findings to pending review, then submit"
+                    "scrutiny post-comments: auto-accept — add findings to pending review, then submit"
                 );
                 "1".to_string()
             } else if io::stdin().is_terminal() && io::stderr().is_terminal() {
@@ -3680,6 +3680,70 @@ mod tests {
             .findings
             .iter()
             .any(|f| f.explanation.contains("E2E pack truncated")));
+    }
+
+    #[test]
+    fn triage_accept_suggested_posts_every_finding() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let mk = |id: &str, number: u32, options: Vec<String>| TriageFinding {
+            id: id.into(),
+            number,
+            severity: "warning".into(),
+            title: format!("Title {id}"),
+            explanation: "Why".into(),
+            proposed_fix: "Fix it".into(),
+            fix_options: options,
+            chosen_option: None,
+            include: None,
+            source: "ai.reviewer".into(),
+            paths: vec!["src/a.rs".into()],
+            anchor: Anchor {
+                path: Some("src/a.rs".into()),
+                side: "RIGHT".into(),
+                start_line: None,
+                line: Some(10),
+                line_resolved: false,
+                line_text: None,
+                in_diff: None,
+            },
+            comment_body: None,
+            status: "pending".into(),
+            fail_reason: None,
+            needle: None,
+            ask_log: Vec::new(),
+        };
+
+        let mut report = empty_findings_report(None);
+        report.findings = vec![
+            mk("F1", 1, vec!["Use guard clause".into()]),
+            mk("F2", 2, vec![]),
+        ];
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!("scrutiny-triage-post-{nanos}.json"));
+        write_json_pretty(&path, &report).unwrap();
+
+        let (out, _) = run_findings_triage(&path, None, None, true).unwrap();
+        let _ = fs::remove_file(&path);
+
+        assert!(out.findings.iter().all(|f| f.include == Some(true)));
+        assert!(out.findings.iter().all(|f| f.status == "ready"));
+        let with_option = out.findings.iter().find(|f| f.id == "F1").unwrap();
+        assert_eq!(
+            with_option.chosen_option.as_deref(),
+            Some("Use guard clause")
+        );
+        assert!(with_option
+            .comment_body
+            .as_deref()
+            .unwrap()
+            .contains("Use guard clause"));
+        let plain = out.findings.iter().find(|f| f.id == "F2").unwrap();
+        assert!(plain.chosen_option.is_none());
+        assert!(plain.comment_body.as_deref().unwrap().contains("Fix it"));
     }
 
     #[test]
